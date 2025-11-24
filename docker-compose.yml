@@ -1,0 +1,68 @@
+services:
+  # 1. The Real Infrastructure (Simulated)
+  redis:
+    image: redis:alpine
+    ports:
+      - "6379:6379"
+
+  # 2. The Placement Service (Required by Dapr for local actors/scaling)
+  placement:
+    image: "daprio/dapr:1.14.4"
+    command: ["./placement", "-port", "50006"]
+    ports:
+      - "50006:50006"
+
+  # 3. Kusto (ADX) Emulator - The Heavy Hitter
+  # CHANGED: Updated image name to the new repository
+  adx-emulator:
+    image: mcr.microsoft.com/azuredataexplorer/kustainer-linux:latest
+    ports:
+      - "8080:8080"
+    environment:
+      - ACCEPT_EULA=Y
+    # OPTIONAL: Explicitly limit memory if your machine struggles, 
+    # but Kusto needs at least 4GB to start reliably.
+    mem_limit: 4g
+
+  # 4. Your Ingestion API
+  ingest-service:
+    image: ${DOCKER_REGISTRY-}ingestservice
+    build:
+      context: .
+      dockerfile: IngestService/Dockerfile
+    ports:
+      - "5001:8080"
+    depends_on:
+      - redis
+
+  # 5. Dapr Sidecar for Ingest Service
+  ingest-service-dapr:
+    image: "daprio/daprd:1.14.4"
+    # Added -dapr-grpc-port to be explicit
+    command: ["./daprd", "-app-id", "ingest-service", "-app-port", "8080", "-dapr-http-port", "3500", "-dapr-grpc-port", "50001", "-components-path", "/components"]
+    volumes:
+      - "./dapr/components/:/components"
+    depends_on:
+      - ingest-service
+    # --- THIS WAS MISSING ---
+    # This makes the sidecar share "localhost" with the C# app
+    network_mode: "service:ingest-service"
+
+  # 6. Your Processor Service
+  processor-service:
+    image: ${DOCKER_REGISTRY-}processorservice
+    build:
+      context: .
+      dockerfile: ProcessorService/Dockerfile
+    ports:
+      - "5002:8080"
+
+  # 7. Dapr Sidecar for Processor Service
+  processor-service-dapr:
+    image: "daprio/daprd:1.14.4"
+    # ADDED: -dapr-grpc-port 50001 (for consistency with Ingest Service)
+    command: ["./daprd", "-app-id", "processor-service", "-app-port", "8080", "-dapr-http-port", "3501", "-dapr-grpc-port", "50001", "-components-path", "/components"]
+    volumes:
+      - "./dapr/components/:/components"
+    # This was already there, but keep it!
+    network_mode: "service:processor-service"
